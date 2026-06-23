@@ -119,7 +119,7 @@ flowchart TD
     H --> I
 ```
 
-> **One nuance worth knowing:** the migration Job runs *alongside* the rolling update, not strictly before it — so briefly a new pod may start before `db:migrate` finishes. For the additive migrations Coveralls ships, that's harmless. Backing up first (step 1) covers you regardless.
+> **One nuance worth knowing:** the migration Job runs *alongside* the rolling update, not strictly before it — so briefly a new pod may start before `db:migrate` finishes. For the additive migrations Coveralls ships, that's harmless, and backing up first (step 1) covers you regardless. **Planned for chart v0.3.0:** an init container that holds each pod until the migration completes, making the ordering strict.
 
 ### Is this like the Replicated installer?
 
