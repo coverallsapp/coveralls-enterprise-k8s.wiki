@@ -1,14 +1,36 @@
 # Upgrades
 
-How to move a running install to a new chart or app version safely.
+An upgrade is a single `helm upgrade` that rolls your pods to the new version **and** brings the database schema forward automatically — you don't run migrations by hand. This page is the step-by-step procedure. For what happens under the hood, see [How upgrades work](#reference--how-upgrades-work) at the bottom.
 
 > **Applies to:** Helm chart `v0.2.1`, app `v4.1.30`.
 
 ---
 
-## Yes — the chart handles upgrades
+## 1. Pre-upgrade checklist
 
-Upgrades are a first-class path. A single `helm upgrade` rolls your pods to the new version **and** brings the database schema forward automatically — you don't run migrations by hand.
+Before you run anything:
+
+- [ ] **Know your current version** — `helm list --namespace coveralls` (shows the chart + app version you're on).
+- [ ] **Get the target from your Coveralls contact** — the new chart (or image tag) **and its release notes**. The notes call out anything that needs attention, including schema migrations.
+- [ ] **Back up the database** — your managed provider's snapshot / point-in-time-restore, or `pg_dump` for the in-cluster evaluation database. **Essential** whenever the release includes migrations; it's also your rollback path.
+- [ ] **Confirm cluster headroom** — a rolling update briefly runs old *and* new `web`/`worker` pods at the same time. Make sure there's CPU/memory for the overlap.
+- [ ] **Pick a low-traffic window** — the rollout is near-zero-downtime, but the migration step touches the database.
+- [ ] **Have your `my-values.yaml` current** and under version control, so it always reflects what's deployed.
+
+---
+
+## 2. Upgrade procedure
+
+**1. Set the target version** (when moving app versions). Either use the new chart your contact shipped, or bump the tag in your values file:
+
+```yaml
+image:
+  tag: "4.1.31"   # the version you're moving to
+```
+
+> Prefer upgrading with the chart your contact ships for that version — a new chart may change defaults/templates, not just the image tag.
+
+**2. Run the upgrade:**
 
 ```bash
 helm upgrade coveralls ./coveralls-enterprise \
@@ -17,14 +39,67 @@ helm upgrade coveralls ./coveralls-enterprise \
   --timeout 15m
 ```
 
+**3. Watch it roll:**
+
+```bash
+kubectl get pods --namespace coveralls -w
+kubectl rollout status deploy/coveralls-coveralls-enterprise-web --namespace coveralls
+```
+
+New pods replace the old ones as they become Ready, and the database migration runs automatically as a one-time Job. When `rollout status` reports the deployment is complete, move to verification.
+
 ---
 
-## How upgrades work
+## 3. Post-upgrade verification
+
+Confirm the upgrade actually succeeded — don't assume:
+
+1. **Versions are what you expect:**
+
+   ```bash
+   helm list --namespace coveralls          # chart + app version
+   ```
+
+2. **All pods Ready, none crash-looping:**
+
+   ```bash
+   kubectl get pods --namespace coveralls
+   ```
+
+3. **Health endpoint returns `200`.** Through your real hostname the ingress handles this; checking locally via port-forward, send the header yourself:
+
+   ```bash
+   kubectl port-forward --namespace coveralls svc/coveralls-coveralls-enterprise-web 8080:80 &
+   curl -i -H "X-Forwarded-Proto: https" http://localhost:8080/health   # expect 200
+   ```
+
+4. **Sign in** through your hostname, confirm the dashboard loads, and spot-check that your existing data is present.
+
+(These are the same checks as the end of [Getting Started](Getting-Started).) If anything looks wrong, see [Troubleshooting](Troubleshooting) or jump to rollback below.
+
+---
+
+## 4. Rolling back
+
+Helm can roll back the Kubernetes resources:
+
+```bash
+helm history coveralls --namespace coveralls
+helm rollback coveralls <REVISION> --namespace coveralls
+```
+
+> **Important:** `helm rollback` reverts the *deployment* (images, config, replicas) — it does **not** un-apply database migrations. If an upgrade ran a schema migration, rolling the app back to an older version may leave it pointed at a newer schema. For anything beyond a trivial config change, the reliable recovery path is **restore the database from your pre-upgrade backup**, then roll the app back. This is why the backup in step 1 matters.
+
+If you're unsure whether a given upgrade included migrations, ask your Coveralls contact before rolling back.
+
+---
+
+## Reference — how upgrades work
 
 Two things happen during one `helm upgrade`:
 
 1. **A rolling update** of the `web` and `worker` Deployments. Kubernetes starts new-version pods and retires the old ones as the new ones become Ready. With more than one replica, the web tier stays available throughout.
-2. **An automatic database step.** The chart runs a one-time Kubernetes Job (a Helm `post-upgrade` hook) that executes the app's `bootstrap_db` task. It **inspects the database first** and does the right thing:
+2. **An automatic database step.** The chart runs a one-time Kubernetes Job (a Helm `post-upgrade` hook) that executes the app's `bootstrap_db` task. It **inspects the database first**:
    - **Database already has data** → applies only **new migrations** (`db:migrate`). It never drops or recreates tables that hold data.
    - **Empty database** → creates the schema. (Rare on an upgrade, but handled.)
 
@@ -44,66 +119,16 @@ flowchart TD
     H --> I
 ```
 
-> **One nuance worth knowing:** the migration Job runs *alongside* the rolling update, not strictly before it — so briefly a new pod may start before `db:migrate` finishes. For the additive migrations Coveralls ships, that's harmless. Backing up first (below) covers you regardless.
+> **One nuance worth knowing:** the migration Job runs *alongside* the rolling update, not strictly before it — so briefly a new pod may start before `db:migrate` finishes. For the additive migrations Coveralls ships, that's harmless. Backing up first (step 1) covers you regardless.
 
----
+### Is this like the Replicated installer?
 
-## Is this like the Replicated installer?
+Partly. The **database step is identical** — it's the same `bootstrap_db` task the Replicated installer runs, with the same safety guarantees. What differs is the **orchestration**:
 
-Yes — the database step is the **same task the Replicated installer runs** (`bootstrap_db`), so the migration behavior is identical to the Replicated path you may already know. The difference is only in how it's triggered:
+- **Replicated:** you pick a new release in the Admin Console, and its scheduler recreates the containers.
+- **Helm/Kubernetes:** you run `helm upgrade`, and Kubernetes performs a rolling update while the migration runs as a Job.
 
-- **Replicated:** you deploy a new version through the Admin Console, which runs the migration.
-- **Helm/Kubernetes:** you run `helm upgrade`, which runs the same migration as a Job.
-
-Same migration logic, same safety guarantees — different front door.
-
----
-
-## Before you upgrade
-
-1. **Back up the database.** Use your managed provider's snapshot / point-in-time-restore, or `pg_dump` for the in-cluster evaluation database. This is the single most important step, especially for a version jump that includes schema migrations.
-2. **Read the release notes** for the version you're moving to — your Coveralls contact provides them with the new chart/tag. They call out anything that needs attention.
-3. **Keep your values file under version control.** Upgrades reuse the same `my-values.yaml`, so it should always reflect what's deployed.
-
----
-
-## Moving to a new app version
-
-The app version is pinned by `image.tag`. To move versions, get the new chart (or the new tag) from your contact, set it, and upgrade:
-
-```yaml
-image:
-  tag: "4.1.31"   # the version you're moving to
-```
-
-```bash
-helm upgrade coveralls ./coveralls-enterprise \
-  --namespace coveralls --values my-values.yaml --timeout 15m
-```
-
-A new chart version may also change defaults or templates, so prefer upgrading with the chart your contact ships for that version rather than only bumping the tag on an older chart.
-
-**Watch it go:**
-
-```bash
-kubectl get pods --namespace coveralls -w
-kubectl rollout status deploy/coveralls-coveralls-enterprise-web --namespace coveralls
-```
-
----
-
-## Rolling back
-
-Helm can roll back the Kubernetes resources:
-
-```bash
-helm history coveralls --namespace coveralls
-helm rollback coveralls <REVISION> --namespace coveralls
-```
-
-> **Important:** `helm rollback` reverts the *deployment* (images, config, replicas) — it does **not** un-apply database migrations. If an upgrade ran a schema migration, rolling the app back to an older version may leave it pointed at a newer schema. For anything beyond a trivial config change, the reliable recovery path is **restore the database from your pre-upgrade backup**, then roll the app back. This is why the backup above matters.
-
-If you're unsure whether a given upgrade included migrations, ask your Coveralls contact before rolling back.
+So your data is migrated the same way you're used to; the new version is rolled out the Kubernetes-native way — a rolling update from the CLI rather than a console deploy.
 
 ---
 
