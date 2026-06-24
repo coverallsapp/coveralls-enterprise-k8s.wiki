@@ -2,7 +2,7 @@
 
 This page walks through a complete first install of Coveralls Enterprise on Kubernetes — from an empty namespace to signing in as an admin. It expands on the condensed steps in the chart's `README.md`; if you just want the short version, that file is in the tarball.
 
-> **Applies to:** Helm chart `v0.2.1`, app `v4.1.30`. See [Home](Home) for version coverage.
+> **Applies to:** Helm chart `v0.2.2`, app `v4.1.30`. See [Home](Home) for version coverage.
 
 Plan on **20–40 minutes**, most of which is waiting for the first image pull and the database to initialize.
 
@@ -14,7 +14,7 @@ Have these ready:
 
 - **A Kubernetes cluster, 1.24+**, with an **Ingress Controller** installed (nginx-ingress, Azure Application Gateway, Traefik, etc.), and `kubectl` + `helm` (3.10+) configured to reach it.
 - **Your image pull token** — a token (and a username to go with it) issued by your Coveralls contact, delivered securely. It grants read-only access to the private container image.
-- **The Helm chart tarball** for your contracted version, provided by your contact. Unpack it; the directory it produces (referred to below as `./coveralls-enterprise`) is what you install.
+- **The Helm chart.** The recommended way is to pull it straight from our registry by version (`oci://ghcr.io/coverallsapp/charts/coveralls-enterprise`), using the same username/token as the image — no download needed (see Step 4). A downloadable **tarball** is also available from your contact for air-gapped installs (unpack it to get the `./coveralls-enterprise` directory used below).
 - **A TLS certificate** for the hostname you'll serve from — either as files (`tls.crt` / `tls.key`) or provisioned by cert-manager.
 - **A PostgreSQL database.** A managed service (Azure Database for PostgreSQL, AWS RDS, GCP Cloud SQL) is strongly recommended for production. The chart can also run an in-cluster Postgres for evaluation — see [Database & PostgreSQL](Database-and-PostgreSQL).
 - **An OAuth App** for sign-in on your provider (GitHub, GitLab, or Bitbucket). For GitHub Enterprise the callback URL is `https://<your-hostname>/auth/github/callback`.
@@ -80,6 +80,22 @@ Every value, including sizing and optional integrations (email, GitLab, Bitbucke
 ---
 
 ## Step 4 — Install
+
+**Recommended — from the OCI registry.** Pull the chart by version (nothing to download or vendor). Log in once with the same username + token your contact provided, then install:
+
+```bash
+helm registry login ghcr.io -u <username-from-your-contact> -p <token-from-your-contact>
+
+helm install coveralls oci://ghcr.io/coverallsapp/charts/coveralls-enterprise \
+  --version 0.2.2 \
+  --namespace coveralls \
+  --values my-values.yaml \
+  --timeout 15m
+```
+
+GitOps tools (Argo CD, Flux) can reference the same `oci://…` chart by version.
+
+**Alternative — from the tarball** (e.g. air-gapped): install the unpacked chart directory instead:
 
 ```bash
 helm install coveralls ./coveralls-enterprise \
