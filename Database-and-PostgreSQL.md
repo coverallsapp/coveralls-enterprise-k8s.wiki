@@ -1,14 +1,14 @@
 # Database & PostgreSQL
 
-Coveralls Enterprise stores everything — coverage results, builds, users, settings — in PostgreSQL. This page covers choosing a database, connecting to it, and how the installer protects data that's already there.
+Coveralls Enterprise stores everything — coverage results, builds, users, settings — in PostgreSQL. This page covers choosing a database, connecting to it, the database encryption key, and how the installer protects data that's already there.
 
-> **Applies to:** Helm chart `v0.2.1`, app `v4.1.30`.
+> **Applies to:** chart `v0.2.13` · app `v4.1.32`.
 
 ---
 
 ## Supported versions
 
-- **PostgreSQL 16.x is recommended.** 15.x and 16.x are validated.
+- **PostgreSQL (11.x–16.x supported; 16.x recommended, 17.x not yet tested)** — the version Coveralls Enterprise is validated against, and what we recommend.
 
 ---
 
@@ -48,6 +48,8 @@ postgresql:
     existingSecretKey: url
 ```
 
+The same approach works for every other credential the chart accepts — see Configuration → Bring your own Secrets.
+
 ### Option B — inline (less safe)
 
 Putting the URL directly in your values file works, but the credentials are then visible wherever that file lives:
@@ -75,7 +77,7 @@ postgresql:
     persistence:
       enabled: true
       storageClass: ""   # empty = cluster default
-      size: 20Gi
+      size: 50Gi
 ```
 
 The data lives on a PersistentVolume. If you later uninstall, **back up the volume first** — see [Upgrades](Upgrades) and the uninstall note in the chart `README.md`.
@@ -101,9 +103,30 @@ In other words, you can safely point a fresh install at a database that already 
 
 ---
 
+## The database encryption key (`dbEncKey`)
+
+Coveralls encrypts sensitive database columns — stored OAuth tokens and similar — with a key you supply as `dbEncKey` in your values file. The chart renders it into the app as the `DB_ENC_KEY` environment variable, and it is **required**: the chart refuses to install without it. Two rules govern it:
+
+1. **It must match the key your existing data was encrypted with.** A mismatched key doesn't corrupt anything, but the app can no longer read the encrypted values — coverage uploads start failing with a cipher error (see [Troubleshooting](Troubleshooting) for the exact symptom and the fixes).
+2. **It is write-once.** Everything the install encrypts is bound to it. Changing or losing it makes previously-encrypted data unrecoverable.
+
+### Choosing the value
+
+- **New install:** generate one — `openssl rand -hex 32` (produces 64 characters; the minimum is 32 — a shorter key crash-loops the app at startup with an unrelated-looking error, `ArgumentError: too few arguments`).
+- **Migrating from a Coveralls Enterprise VM (Replicated) install:** use that install's **Secret Token**, exactly as-is.
+- **Install that previously ran an early chart version without a key** (before the key became required): the data was written under the app's built-in default key — contact Coveralls to receive it via a secure channel, then set it as your `dbEncKey`.
+
+### Protecting it
+
+Save the key in your secrets manager as a permanent secret, and supply the exact same string on every future deploy. To keep it out of your values file entirely, reference it from a Kubernetes Secret instead — see Configuration → Bring your own Secrets.
+
+---
+
 ## Backups
 
 Use your managed provider's backup tooling (automated snapshots, point-in-time restore) — it's the simplest and most reliable path. For the in-cluster evaluation database, snapshot the PersistentVolume with your cluster's volume-snapshot mechanism, or `pg_dump` from the Postgres pod before any upgrade or uninstall.
+
+One thing backups alone don't cover: a restored database is only fully readable with the matching `dbEncKey`. **Store the key with the same care as the backups themselves** — a backup without its key has unrecoverable encrypted columns.
 
 ---
 
@@ -112,4 +135,4 @@ Use your managed provider's backup tooling (automated snapshots, point-in-time r
 - [Getting Started](Getting-Started) — where the database is configured during a first install.
 - [Configuration](Configuration) — the full `postgresql` value block.
 - [Upgrades](Upgrades) — how migrations run on `helm upgrade`.
-- [Troubleshooting](Troubleshooting) — connection-failure checklist.
+- [Troubleshooting](Troubleshooting) — connection-failure checklist, and the cipher error a wrong encryption key causes.

@@ -1,33 +1,46 @@
 # Support bundles
 
-When you open a support request, the most useful thing you can attach is a **support bundle** — a one-command diagnostic snapshot of your install. This page is the quick orientation. The chart ships a fuller reference, **`SUPPORT_BUNDLE.md`**, with a complete inventory of what's collected and how to inspect it before sharing.
+When you open a support request, the most useful thing you can have ready is a **support bundle** — a one-command diagnostic snapshot of your install. This page is the quick orientation. The chart ships a fuller reference, **`SUPPORT_BUNDLE.md`**, with a complete inventory of what's collected and how to inspect it before sharing.
 
-> **Applies to:** Helm chart `v0.2.1`, app `v4.1.30`.
+> **Applies to:** chart `v0.2.13` · app `v4.1.32`. The one-command flow below needs chart `v0.2.9`+ — on an older chart, contact Coveralls; there is a no-upgrade fallback.
 
 ---
 
 ## What it is
 
-A support bundle is a `.tar.gz` you generate on your own machine, using the open-source [Troubleshoot.sh](https://troubleshoot.sh) CLI. Nothing is uploaded automatically — **you** generate it, optionally inspect it, and choose whether to send it.
+A support bundle is a `.tar.gz` collected by the open-source [Troubleshoot.sh](https://troubleshoot.sh) tool, running in a short-lived pod **inside your cluster**. Nothing is installed on your machine (only `kubectl`, which you already have), and **nothing is uploaded anywhere** — the bundle is saved as a local file in your working directory. You generate it, optionally inspect it, and choose whether and how to share it.
+
+The runner uses a dedicated **read-only** identity the chart ships: it can only `get`/`list` in the install namespace, cannot create, change, or delete anything, and cannot read other namespaces.
 
 ---
 
 ## Generate one
 
-```bash
-# One-time: install the CLI (either works)
-brew install replicatedhq/replicated/support-bundle
-# or
-kubectl krew install support-bundle
+**1. Print the exact command for your install.** The command is personalized with your release name and namespace. Helm prints it at the end of every install and upgrade; reprint it any time:
 
-# Collect (support-bundle.yaml ships with the chart)
-support-bundle support-bundle.yaml \
-  --namespace coveralls \
-  --output ./coveralls-support-bundle.tar.gz \
-  --interactive=false
+```bash
+helm get notes coveralls --namespace coveralls
 ```
 
-The file is written to your current directory. Typical size is anywhere from ~100 KB to a few tens of MB, depending on log volume.
+**2. Run it.** For the default names (release `coveralls`, namespace `coveralls`) the command is:
+
+```bash
+kubectl run coveralls-support-bundle --rm -i --quiet --restart=Never \
+  --namespace coveralls \
+  --image=replicated/troubleshoot:0.130.0 \
+  --overrides='{"apiVersion":"v1","spec":{"serviceAccountName":"coveralls-coveralls-enterprise-support-bundle"}}' \
+  --command -- bash -c 'support-bundle configmap/coveralls/coveralls-coveralls-enterprise-support-bundle/support-bundle.yaml --namespace coveralls --interactive=false --auto-update=false -o /tmp/coveralls-support-bundle 1>&2 && sha256sum /tmp/coveralls-support-bundle.tar.gz 1>&2 && cat /tmp/coveralls-support-bundle.tar.gz' \
+  > coveralls-support-bundle.tar.gz
+```
+
+Expect a few minutes on a production install; progress prints to the terminal. When it finishes, `coveralls-support-bundle.tar.gz` is in your current directory and the temporary pod has deleted itself — there is no cleanup step. Typical size is anywhere from ~100 KB to a few tens of MB, depending on log volume.
+
+**3. Verify the file arrived intact.** Near the end of the terminal output is a checksum line — 64 hex characters followed by `/tmp/coveralls-support-bundle.tar.gz`. Run the matching command on the saved file and confirm it prints the same 64 characters:
+
+```bash
+sha256sum coveralls-support-bundle.tar.gz        # Linux
+shasum -a 256 coveralls-support-bundle.tar.gz    # macOS
+```
 
 ---
 
@@ -50,7 +63,7 @@ The one nuance to be aware of: if your users' email addresses appear in normal H
 
 ---
 
-## Inspect before you send
+## Inspect before you share
 
 The bundle is just a `.tar.gz` — you can open it and check it before sharing:
 
@@ -69,9 +82,27 @@ For the complete inventory, the parity table with the older Replicated bundle fo
 
 ---
 
-## Where to send it
+## If something goes wrong
 
-Email it to **support@coveralls.io**, or use whatever support-case attachment mechanism your agreement specifies. Files of any size are fine.
+- **`pods "coveralls-support-bundle" already exists`** — a previous interrupted run (for example, Ctrl-C) left its pod behind. Remove it and retry: `kubectl delete pod coveralls-support-bundle --namespace coveralls`
+- **`serviceaccounts "..." not found` or `configmaps "..." not found`** — the names in the command don't match your install. Use the command printed by `helm get notes`, which always matches.
+- **Image pull errors on `replicated/troubleshoot:0.130.0`** — your cluster can't pull from Docker Hub. Mirror that public image into your own registry and set `supportBundle.image` to the mirror's address.
+- **arm64-only cluster** — the official runner image is amd64-only. Run the [Troubleshoot.sh CLI](https://troubleshoot.sh/docs) from your own machine instead, pointing at the same in-cluster spec: `support-bundle configmap/<namespace>/<configmap-name>/support-bundle.yaml --namespace <namespace>`
+- **Bundle completes but contains "not permitted" notes** — expected when `supportBundle.nodeInfo.enabled` is `false`: node stats are skipped, everything else still collects.
+
+**Chart settings:**
+
+| Setting | Default | Effect |
+|---|---|---|
+| `supportBundle.enabled` | `true` | `false` removes the collection spec and the runner's read-only identity from the cluster |
+| `supportBundle.image` | `replicated/troubleshoot:0.130.0` | Collector image; set to your registry mirror if Docker Hub is unreachable |
+| `supportBundle.nodeInfo.enabled` | `true` | `false` withholds the cluster-scope node-stats permission; bundles still complete, without node metrics |
+
+---
+
+## Sharing it
+
+The bundle is a local file on your machine; nothing is uploaded automatically. Your Coveralls contact will arrange how to provide it for your support case.
 
 ---
 

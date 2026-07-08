@@ -11,5 +11,5 @@
 
 ---
 
-Chart `v0.2.1` · App `v4.1.30`
+Chart `v0.2.13` · App `v4.1.32`
 [support@coveralls.io](mailto:support@coveralls.io)

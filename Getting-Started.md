@@ -2,7 +2,7 @@
 
 This page walks through a complete first install of Coveralls Enterprise on Kubernetes — from an empty namespace to signing in as an admin. It expands on the condensed steps in the chart's `README.md`; if you just want the short version, that file is in the tarball.
 
-> **Applies to:** Helm chart `v0.2.2`, app `v4.1.30`. See [Home](Home) for version coverage.
+> **Applies to:** chart `v0.2.13` · app `v4.1.32`. See [Home](Home) for version coverage.
 
 Plan on **20–40 minutes**, most of which is waiting for the first image pull and the database to initialize.
 
@@ -14,9 +14,10 @@ Have these ready:
 
 - **A Kubernetes cluster, 1.24+**, with an **Ingress Controller** installed (nginx-ingress, Azure Application Gateway, Traefik, etc.), and `kubectl` + `helm` (3.10+) configured to reach it.
 - **Your image pull token** — a token (and a username to go with it) issued by your Coveralls contact, delivered securely. It grants read-only access to the private container image.
-- **The Helm chart.** The recommended way is to pull it straight from our registry by version (`oci://ghcr.io/coverallsapp/charts/coveralls-enterprise`), using the same username/token as the image — no download needed (see Step 4). A downloadable **tarball** is also available from your contact for air-gapped installs (unpack it to get the `./coveralls-enterprise` directory used below).
+- **The Helm chart.** The chart itself is public: the recommended way is to pull it straight from our registry by version (`oci://ghcr.io/coverallsapp/charts/coveralls-enterprise`) — no download and no registry login needed for the chart (see Step 4). A downloadable **tarball** is also available from your contact for air-gapped installs (unpack it to get the `./coveralls-enterprise` directory used below).
 - **A TLS certificate** for the hostname you'll serve from — either as files (`tls.crt` / `tls.key`) or provisioned by cert-manager.
 - **A PostgreSQL database.** A managed service (Azure Database for PostgreSQL, AWS RDS, GCP Cloud SQL) is strongly recommended for production. The chart can also run an in-cluster Postgres for evaluation — see [Database & PostgreSQL](Database-and-PostgreSQL).
+- **A database encryption key.** New install: you'll generate one in Step 3. Migrating from a prior install: that install's key, exactly — see [Database & PostgreSQL](Database-and-PostgreSQL) before you install.
 - **An OAuth App** for sign-in on your provider (GitHub, GitLab, or Bitbucket). For GitHub Enterprise the callback URL is `https://<your-hostname>/auth/github/callback`.
 
 ---
@@ -69,11 +70,14 @@ At minimum you must set:
 - **`hostname`** — where you'll reach the install, e.g. `coveralls.example.com` (no `https://`).
 - **`adminEmail`** — the email of the person who should get admin rights. Whoever signs in via OAuth with this email becomes an admin automatically.
 - **`secretToken`** — generate with `openssl rand -hex 64`. Keep it secret.
+- **`dbEncKey`** — the database encryption key. **At least 32 characters.** New install: generate with `openssl rand -hex 32`. Migrating from a prior install: that install's key, exactly, or your data won't decrypt. **This key is irreplaceable — never change or lose it.** The full story is on [Database & PostgreSQL](Database-and-PostgreSQL).
 - **`license.customer` / `license.seats` / `license.expiresAt`** — the values from your agreement; your contact provides these.
 - **The database** — either `postgresql.external.enabled: true` with a connection string (recommended), or the in-cluster option for evaluation. Details and the safety story are on [Database & PostgreSQL](Database-and-PostgreSQL).
 - **`ingress.className`** — your Ingress Controller's class (e.g. `nginx`), unless your cluster has a default.
 - **`ingress.tls.secretName`** — the TLS secret from Step 2 (`coveralls-tls` by default).
 - **`github.host` / `github.clientId` / `github.clientSecret`** — your OAuth App credentials (and `github.host` for GitHub Enterprise).
+
+Prefer to keep credentials out of the values file entirely? Every credential above can instead be referenced from a Kubernetes Secret you create — see Configuration → Bring your own Secrets.
 
 Every value, including sizing and optional integrations (email, GitLab, Bitbucket), is documented on the **[Configuration](Configuration)** page.
 
@@ -81,16 +85,14 @@ Every value, including sizing and optional integrations (email, GitLab, Bitbucke
 
 ## Step 4 — Install
 
-**Recommended — from the OCI registry.** Pull the chart by version (nothing to download or vendor). Log in once with the same username + token your contact provided, then install:
+**Recommended — from the OCI registry.** The chart is public, so you can install a pinned version directly — nothing to download or vendor, and no registry login needed for the chart (your cluster still needs the image pull secret from Step 1):
 
 ```bash
-helm registry login ghcr.io -u <username-from-your-contact> -p <token-from-your-contact>
-
 helm install coveralls oci://ghcr.io/coverallsapp/charts/coveralls-enterprise \
-  --version 0.2.2 \
+  --version 0.2.13 \
   --namespace coveralls \
   --values my-values.yaml \
-  --timeout 15m
+  --timeout 10m
 ```
 
 GitOps tools (Argo CD, Flux) can reference the same `oci://…` chart by version.
@@ -101,7 +103,7 @@ GitOps tools (Argo CD, Flux) can reference the same `oci://…` chart by version
 helm install coveralls ./coveralls-enterprise \
   --namespace coveralls \
   --values my-values.yaml \
-  --timeout 15m
+  --timeout 10m
 ```
 
 A few things happen on first install:
@@ -121,7 +123,7 @@ The command returns once everything is up. If it times out while images are stil
 kubectl get pods --namespace coveralls
 ```
 
-You should see `web`, `worker`, and (if enabled) `worker-heavy`, plus `redis` and `postgres` if you're running those in-cluster — all `Running`/`Ready`.
+You should see `web`, `worker`, and (if enabled) `worker-heavy`, plus `redis` and `memcached` (both in-cluster by default) and `postgres` if you're running that in-cluster — all `Running`/`Ready`.
 
 **2. The Ingress exists and your DNS points at it:**
 
@@ -150,4 +152,4 @@ If you get a `301` instead of `200`, you're missing the `X-Forwarded-Proto: http
 - **[Operations](Operations)** — checking health, reading logs, and scaling day to day.
 - **[Upgrades](Upgrades)** — moving to a new version when one's available.
 - **[Troubleshooting / FAQ](Troubleshooting)** — if any step above didn't go cleanly.
-- Hit a problem you want help with? Collect a **[support bundle](Support-Bundles)** and email support@coveralls.io.
+- Hit a problem you want help with? Collect a **[support bundle](Support-Bundles)** — it saves as a local file you can review — and contact support@coveralls.io; your contact will arrange how to share it.

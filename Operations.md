@@ -1,8 +1,8 @@
 # Operations
 
-Day-to-day running of a Coveralls Enterprise install: checking what's healthy, reading logs, scaling, and the one HTTP quirk worth knowing.
+Day-to-day running of a Coveralls Enterprise install: checking what's healthy, reading logs, scaling, read-only mode, and the one HTTP quirk worth knowing.
 
-> **Applies to:** Helm chart `v0.2.1`, app `v4.1.30`.
+> **Applies to:** chart `v0.2.13` · app `v4.1.32`.
 >
 > Examples assume the release is named `coveralls` in the `coveralls` namespace, so resources are named `coveralls-coveralls-enterprise-<component>`. Substitute your release name if different.
 
@@ -20,7 +20,8 @@ You should see these Deployments, all Ready:
 - **`web`** — the Rails web application (UI + API).
 - **`worker`** — Sidekiq workers that process coverage.
 - **`worker-heavy`** — workers for large-repo / heavy jobs (if enabled).
-- **`redis`** / **`postgres`** — only if you run those in-cluster.
+- **`redis`** / **`memcached`** — the job queue and the Rails cache (both in-cluster by default).
+- **`postgres`** — only if you run the evaluation database in-cluster.
 
 ---
 
@@ -71,9 +72,12 @@ worker:
 ```
 
 ```bash
-helm upgrade coveralls ./coveralls-enterprise \
-  --namespace coveralls --values my-values.yaml
+helm upgrade coveralls oci://ghcr.io/coverallsapp/charts/coveralls-enterprise \
+  --version <your-current-chart-version> \
+  --namespace coveralls --values my-values.yaml --timeout 10m
 ```
+
+Always pass your values file — never rely on `--reuse-values` (see [Upgrades](Upgrades) for why).
 
 For a quick, temporary bump you can use `kubectl scale deploy/... --replicas=N`, but be aware the next `helm upgrade` resets it to the value in your file. The values file is the source of truth.
 
@@ -89,6 +93,51 @@ For a quick, temporary bump you can use `kubectl scale deploy/... --replicas=N`,
 - If you see heavy jobs backing up, raise `workerHeavy.replicas` (and give the pods enough memory `limits`).
 
 The chart's structure also supports adding further worker Deployments bound to specific Sidekiq queues for finer isolation — ask your Coveralls contact if you think you need that.
+
+---
+
+## Read-only mode (maintenance)
+
+Read-only mode freezes build ingestion while keeping the site fully viewable. Use it during a database migration, restore, or maintenance window. While ON:
+
+- New coverage uploads and inbound webhooks receive **HTTP 503** with a `Retry-After` header and a JSON body. CI steps can tolerate this with a soft-fail on the Coveralls step.
+- A read-only banner is shown site-wide.
+- Dashboards, coverage pages, and status-check "Details" links keep working.
+
+In-flight background jobs finish on their own, and there are no scheduled jobs — so once ingestion is frozen, the worker queue drains naturally.
+
+**Toggle it ON / OFF** without editing your values file (but still pass the file — see [Upgrades](Upgrades) on `--reuse-values`):
+
+```bash
+helm upgrade coveralls oci://ghcr.io/coverallsapp/charts/coveralls-enterprise \
+  --version <your-current-chart-version> \
+  --namespace coveralls --values my-values.yaml --set readOnlyMode=true    # ON
+
+helm upgrade coveralls oci://ghcr.io/coverallsapp/charts/coveralls-enterprise \
+  --version <your-current-chart-version> \
+  --namespace coveralls --values my-values.yaml --set readOnlyMode=false   # OFF
+```
+
+The change rolls the web and worker pods. **Read-only isn't fully in effect until the rollout completes** — old web pods still accept uploads until they terminate:
+
+```bash
+kubectl rollout status deploy/coveralls-coveralls-enterprise-web --namespace coveralls
+```
+
+**Verify:**
+
+```bash
+curl -s -X POST https://<your-hostname>/api/v1/jobs -w '\n%{http_code}\n'
+# ON:  expect 503 with the read-only JSON message
+# OFF: expect anything but the read-only 503 (e.g. 422 for an empty payload)
+
+curl -s -o /dev/null -w '%{http_code}\n' https://<your-hostname>/
+# expect 200 either way — reads are always served
+```
+
+Also confirm visually: the site-wide banner appears when ON and is gone when OFF.
+
+> Read-only mode in this form needs chart `v0.2.10`+ running app `v4.1.31`+. On older versions the toggle behaves differently — the clean fix is to upgrade; contact Coveralls if you need the older procedure.
 
 ---
 
