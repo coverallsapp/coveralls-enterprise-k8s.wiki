@@ -23,6 +23,7 @@ Already running and looking for something specific? Use the map below.
 - **[Upgrades](Upgrades)** — moving to a new chart or app version safely.
 - **[Support bundles](Support-Bundles)** — collecting diagnostics with one command, and exactly what they do and don't contain.
 - **[Troubleshooting / FAQ](Troubleshooting)** — fixes for the issues people hit most often.
+- **[AI agents (MCP)](AI-Agents-MCP)** — connect an AI agent or gateway to Coveralls so it can answer coverage questions (app `v4.1.44`+).
 
 ---
 

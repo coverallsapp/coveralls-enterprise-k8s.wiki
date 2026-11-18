@@ -8,6 +8,7 @@
 - [Upgrades](Upgrades)
 - [Support bundles](Support-Bundles)
 - [Troubleshooting / FAQ](Troubleshooting)
+- [AI agents (MCP)](AI-Agents-MCP)
 
 ---
 
